@@ -1,0 +1,404 @@
+/* ==========================================================================
+   GemFlow AI — Gemini Engine, Prompt Builder & Deterministic Tally Calculator
+   ========================================================================== */
+
+const GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash'];
+const GEMINI_ENDPOINT_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
+
+export const MOOD_INSTRUCTIONS = {
+  clean: 'Clear, natural, polished, well-punctuated, zero fluff.',
+  humble: 'Modest, respectful, polite, gracious, never boastful.',
+  executive: 'Decisive, concise, high-impact, boardroom-ready leadership tone.',
+  casual: 'Warm, relaxed, conversational, natural everyday phrasing.',
+  firm: 'Direct, assertive, clear boundaries, confident without being rude.',
+  empathetic: 'Understanding, caring, validating, gentle and supportive.',
+  persuasive: 'Compelling, benefit-focused, motivating, clear call to action.',
+  luxury: 'Refined, boutique, elevated, poised, high-end hospitality/salon elegance.',
+  'ultra-short': 'Terse and crisp. Minimum words needed while keeping every fact verbatim.',
+  apologetic: 'Sincere, accountable, courteous, focused on resolution.'
+};
+
+export const MODE_INSTRUCTIONS = {
+  chat: 'Format as a ready-to-send chat message (WhatsApp/SMS style). Short readable paragraphs, no subject line, no email sign-off unless spoken.',
+  tally: [
+    'Extract every item and its numeric amount into compact lines strictly formatted as:',
+    'Item = Amount',
+    'Rules for Tally output:',
+    '- One item per line.',
+    '- Do NOT use bullets, numbering, or markdown bold.',
+    '- Preserve the exact currency symbol if spoken/written (e.g. ₹, $, €, £), or plain numbers otherwise.',
+    '- Keep item names concise and verbatim.',
+    '- End with a single summary line formatted exactly as: Total = Amount',
+    '- If multiple units of an item are mentioned (e.g. "2 haircuts 500 each"), compute the line amount accurately (e.g. Haircut (2 × 500) = 1000).'
+  ].join('\n'),
+  prompt: 'Transform the input into a crisp, high-leverage AI prompt. Structure clearly with concise Role, Goal/Task, Key Facts & Constraints, and Desired Output Format. Preserve all original specifics verbatim.',
+  social: 'Format as an engaging social media post/caption with crisp rhythm, clean line breaks, and up to 3 relevant subtle hashtags at the end only if helpful.',
+  email: 'Format as a polished email starting with "Subject: <concise subject>", followed by a greeting, clean concise body, and courteous sign-off.',
+  salon: 'Salon Dictation Mode: Format cleanly for a luxury beauty, hair, or spa salon workflow (client visit notes, hair color/treatment formulas & ratios, booking confirmations, aftercare tips, or service summaries). Preserve every product name, shade code, mixing ratio, timing, stylist name, date, and price verbatim.'
+};
+
+/**
+ * Parse a numeric token like "₹1,250.50", "-200", "$45", "1200/=" into { symbol, value, decimals }.
+ */
+export function parseAmountToken(raw) {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim().replace(/\/-$/, '').replace(/\/=$/, '');
+  const symbolMatch = cleaned.match(/^[₹$€£¥]|^(Rs\.?|INR|USD|EUR|GBP)\s*/i);
+  const symbol = symbolMatch ? symbolMatch[0].trim() : '';
+  const numericStr = cleaned
+    .replace(/^[₹$€£¥]|^(Rs\.?|INR|USD|EUR|GBP)\s*/i, '')
+    .replace(/,/g, '')
+    .replace(/\s+/g, '');
+
+  // Support simple inline arithmetic like 2*500 or 500+200
+  if (!/^-?\d+(\.\d+)?(\s*([+\-*/x×])\s*-?\d+(\.\d+)?)*$/i.test(numericStr)) {
+    return null;
+  }
+
+  let value = NaN;
+  if (/^-?\d+(\.\d+)?$/.test(numericStr)) {
+    value = Number(numericStr);
+  } else {
+    value = safeEvalSimpleMath(numericStr);
+  }
+
+  if (!Number.isFinite(value)) return null;
+  const decimals = numericStr.includes('.') ? Math.min(2, (numericStr.split('.')[1] || '').length) : 0;
+  return { symbol, value, decimals };
+}
+
+function safeEvalSimpleMath(expr) {
+  // Very small safe shunting-style evaluator for + - * / only
+  const normalized = expr.replace(/[x×]/gi, '*').replace(/\s+/g, '');
+  const tokens = normalized.match(/-?\d+(\.\d+)?|[+\-*/]/g);
+  if (!tokens) return NaN;
+
+  // Handle binary minus splitting when token matched as negative number after a number
+  const parts = [];
+  for (const tok of tokens) {
+    if (parts.length > 0 && /^-\d/.test(tok) && !['+', '-', '*', '/'].includes(parts[parts.length - 1])) {
+      parts.push('-');
+      parts.push(tok.slice(1));
+    } else {
+      parts.push(tok);
+    }
+  }
+
+  let i = 0;
+  function parseExpr() {
+    let left = parseTerm();
+    while (i < parts.length && (parts[i] === '+' || parts[i] === '-')) {
+      const op = parts[i++];
+      const right = parseTerm();
+      left = op === '+' ? left + right : left - right;
+    }
+    return left;
+  }
+  function parseTerm() {
+    let left = parseFactor();
+    while (i < parts.length && (parts[i] === '*' || parts[i] === '/')) {
+      const op = parts[i++];
+      const right = parseFactor();
+      if (op === '*') left *= right;
+      else left = right === 0 ? NaN : left / right;
+    }
+    return left;
+  }
+  function parseFactor() {
+    const val = Number(parts[i++]);
+    return Number.isFinite(val) ? val : NaN;
+  }
+  return parseExpr();
+}
+
+export function formatTallyAmount(amount, symbol = '', forceDecimals = 0) {
+  const isNegative = amount < 0;
+  const abs = Math.abs(amount);
+  const hasFraction = Math.abs(abs - Math.round(abs)) > 1e-6;
+  const decimals = hasFraction ? Math.max(2, forceDecimals) : 0;
+
+  const locale = symbol === '₹' || /^Rs/i.test(symbol) || /^INR/i.test(symbol) ? 'en-IN' : 'en-US';
+  const formatted = abs.toLocaleString(locale, {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals
+  });
+
+  const prefix = symbol ? (/^(Rs\.?|INR|USD|EUR|GBP)$/i.test(symbol) ? `${symbol} ` : symbol) : '';
+  return `${isNegative ? '-' : ''}${prefix}${formatted}`;
+}
+
+/**
+ * Parse lines of text into Tally items and summary state.
+ */
+export function parseTallyLines(text) {
+  const lines = (text || '').split(/\r?\n/);
+  const items = [];
+  let recordedTotal = null;
+  let currencySymbol = '';
+  let maxDecimals = 0;
+  let otherLines = [];
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+
+    // Match "Label = Amount" (also ignore bullet prefixes if pasted)
+    const match = trimmed.replace(/^[-•*]\s*/, '').match(/^(.+?)\s*=\s*(.+)$/);
+    if (!match) {
+      otherLines.push(trimmed);
+      continue;
+    }
+
+    const label = match[1].trim();
+    const amountRaw = match[2].trim();
+    const parsed = parseAmountToken(amountRaw);
+    if (!parsed) {
+      otherLines.push(trimmed);
+      continue;
+    }
+
+    if (/^(total|grand\s*total|sum|subtotal)$/i.test(label)) {
+      recordedTotal = parsed.value;
+      if (!currencySymbol && parsed.symbol) currencySymbol = parsed.symbol;
+      continue;
+    }
+
+    if (!currencySymbol && parsed.symbol) currencySymbol = parsed.symbol;
+    if (parsed.decimals > maxDecimals) maxDecimals = parsed.decimals;
+
+    items.push({
+      label,
+      rawAmount: amountRaw,
+      value: parsed.value,
+      symbol: parsed.symbol || ''
+    });
+  }
+
+  const total = items.reduce((acc, item) => acc + item.value, 0);
+  const roundedTotal = Math.round(total * 100) / 100;
+  const hasItems = items.length > 0;
+  const isDirty = hasItems && (recordedTotal === null || Math.abs(recordedTotal - roundedTotal) > 0.005);
+
+  return {
+    items,
+    otherLines,
+    currencySymbol,
+    maxDecimals,
+    total: roundedTotal,
+    recordedTotal,
+    hasItems,
+    isDirty,
+    formattedTotal: formatTallyAmount(roundedTotal, currencySymbol, maxDecimals)
+  };
+}
+
+/**
+ * Rebuild compact editable "Item = Amount" lines with recalculated "Total = Amount".
+ */
+export function recalculateTallyText(text) {
+  const parsed = parseTallyLines(text);
+  if (!parsed.hasItems) return null;
+
+  const lines = parsed.items.map((item) => {
+    const sym = item.symbol || parsed.currencySymbol;
+    return `${item.label} = ${formatTallyAmount(item.value, sym, parsed.maxDecimals)}`;
+  });
+
+  if (parsed.otherLines.length > 0) {
+    lines.push(...parsed.otherLines);
+  }
+
+  lines.push(`Total = ${parsed.formattedTotal}`);
+
+  return {
+    text: lines.join('\n'),
+    parsed
+  };
+}
+
+/**
+ * Apply saved Dictionary replacements locally before sending or displaying.
+ */
+export function applyDictionaryReplacements(text, dictionary = []) {
+  let out = text;
+  for (const entry of dictionary) {
+    if (entry.term && entry.replacement && entry.term.trim() && entry.replacement.trim()) {
+      const escaped = entry.term.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const regex = new RegExp(`\\b${escaped}\\b`, 'gi');
+      out = out.replace(regex, entry.replacement.trim());
+    }
+  }
+  return out;
+}
+
+/**
+ * Build ordered list of saved API keys starting from activeKeyId for circular fallback.
+ */
+export function getOrderedApiKeys(apiKeys = [], activeKeyId = null) {
+  const valid = apiKeys.filter((k) => k && k.key && k.key.trim());
+  if (valid.length === 0) return [];
+  const startIndex = Math.max(0, valid.findIndex((k) => k.id === activeKeyId));
+  return [...valid.slice(startIndex), ...valid.slice(0, startIndex)];
+}
+
+/**
+ * Construct system prompt tailored to action, mode, mood, language, dictionary & snippets.
+ */
+function buildSystemInstruction({ action, mode, mood, language, dictionary, snippets }) {
+  const coreRules = [
+    'You are GemFlow AI, a precision voice dictation editor and tone-rewriting assistant.',
+    'STRICT FIDELITY RULES:',
+    '1. Remove spoken filler words and disfluencies (um, uh, er, like, you know, basically, actually, literally, I mean, okay so, etc.).',
+    '2. Resolve self-corrections cleanly so only the speaker’s final intended wording remains (e.g. "meet Tuesday no wait Wednesday at 4pm" -> "meet Wednesday at 4pm").',
+    '3. Preserve ALL original facts, proper names, dates, times, phone numbers, addresses, ratios, and numbers VERBATIM. Never invent, alter, round, or drop factual details.',
+    '4. Return ONLY the final rewritten text with no preamble, no quotes, and no meta-commentary.'
+  ];
+
+  const dictTerms = (dictionary || []).filter((d) => d.term && d.term.trim());
+  if (dictTerms.length > 0) {
+    const formattedDict = dictTerms
+      .map((d) => (d.replacement && d.replacement.trim() ? `"${d.term}" -> "${d.replacement}"` : `"${d.term}"`))
+      .join(', ');
+    coreRules.push(`CUSTOM DICTIONARY (use exact spellings): ${formattedDict}`);
+  }
+
+  const validSnippets = (snippets || []).filter((s) => s.trigger && s.content);
+  if (validSnippets.length > 0) {
+    const formattedSnippets = validSnippets
+      .map((s) => `trigger "${s.trigger}" => "${s.content.replace(/\s+/g, ' ').trim()}"`)
+      .join(' | ');
+    coreRules.push(`SNIPPETS (if the user mentions a snippet trigger clearly intending to insert it, expand it verbatim): ${formattedSnippets}`);
+  }
+
+  coreRules.push(`OUTPUT LANGUAGE: Write the output in ${language || 'English'}. (Keep exact names, brands, numbers, and currency symbols unchanged.)`);
+
+  if (action === 'prompt') {
+    coreRules.push(`TASK: ${MODE_INSTRUCTIONS.prompt}`);
+    coreRules.push(`TONE: ${MOOD_INSTRUCTIONS[mood] || MOOD_INSTRUCTIONS.clean}`);
+  } else if (action === 'solve') {
+    coreRules.push('TASK: Directly solve, answer, calculate, or resolve the user’s request/question/math/scheduling puzzle clearly and concisely. Show clean structured answer with exact numbers verified. Keep all user facts verbatim.');
+  } else {
+    coreRules.push(`MODE: ${MODE_INSTRUCTIONS[mode] || MODE_INSTRUCTIONS.chat}`);
+    coreRules.push(`MOOD TONE (${mood}): ${MOOD_INSTRUCTIONS[mood] || MOOD_INSTRUCTIONS.clean}`);
+  }
+
+  return coreRules.join('\n');
+}
+
+/**
+ * Call Gemini REST API with automatic fallback across saved API keys.
+ */
+export async function runGeminiTransform({
+  text,
+  action = 'apply',
+  mode = 'chat',
+  mood = 'clean',
+  language = 'English',
+  apiKeys = [],
+  activeKeyId = null,
+  dictionary = [],
+  snippets = []
+}) {
+  const orderedKeys = getOrderedApiKeys(apiKeys, activeKeyId);
+  if (orderedKeys.length === 0) {
+    const err = new Error('NO_API_KEYS');
+    err.code = 'NO_API_KEYS';
+    throw err;
+  }
+
+  const preparedText = applyDictionaryReplacements(text, dictionary);
+  const systemInstruction = buildSystemInstruction({
+    action,
+    mode,
+    mood,
+    language,
+    dictionary,
+    snippets
+  });
+
+  const errors = [];
+  const primaryKeyName = orderedKeys[0].name;
+
+  for (let i = 0; i < orderedKeys.length; i++) {
+    const entry = orderedKeys[i];
+    const keyValue = entry.key.trim();
+
+    for (const model of GEMINI_MODELS) {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 22000);
+
+      try {
+        const res = await fetch(`${GEMINI_ENDPOINT_BASE}/${model}:generateContent?key=${encodeURIComponent(keyValue)}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            systemInstruction: { parts: [{ text: systemInstruction }] },
+            contents: [{ role: 'user', parts: [{ text: preparedText }] }],
+            generationConfig: {
+              temperature: action === 'solve' || mode === 'tally' ? 0.1 : 0.35,
+              topP: 0.9
+            }
+          })
+        });
+
+        clearTimeout(timeoutId);
+
+        if (res.ok) {
+          const data = await res.json();
+          const output = data?.candidates?.[0]?.content?.parts
+            ?.map((p) => p.text || '')
+            .join('')
+            .trim();
+
+          if (!output) {
+            throw new Error('Empty response returned by Gemini.');
+          }
+
+          return {
+            text: output,
+            usedKeyId: entry.id,
+            usedKeyName: entry.name,
+            fellBack: i > 0,
+            fallbackFrom: i > 0 ? primaryKeyName : null,
+            model
+          };
+        }
+
+        let apiMsg = `HTTP ${res.status}`;
+        try {
+          const errJson = await res.json();
+          if (errJson?.error?.message) apiMsg = errJson.error.message;
+        } catch {
+          // ignore JSON parse errors
+        }
+
+        // If the key is rate-limited, unauthorized, quota exhausted, or bad key -> jump directly to next key
+        if ([400, 401, 403, 429].includes(res.status)) {
+          errors.push(`${entry.name}: ${apiMsg}`);
+          break; // skip alternate model on same key for auth/quota errors
+        }
+
+        // If model 404 not found -> try next model on same key
+        if (res.status === 404) {
+          errors.push(`${entry.name} (${model}): ${apiMsg}`);
+          continue;
+        }
+
+        // Server error 5xx -> try next key
+        errors.push(`${entry.name}: ${apiMsg}`);
+        break;
+      } catch (fetchErr) {
+        clearTimeout(timeoutId);
+        const msg = fetchErr.name === 'AbortError' ? 'Request timed out' : (fetchErr.message || 'Network error');
+        errors.push(`${entry.name}: ${msg}`);
+        break;
+      }
+    }
+  }
+
+  const finalErr = new Error(errors[errors.length - 1] || 'All Gemini API keys failed.');
+  finalErr.code = 'ALL_KEYS_FAILED';
+  finalErr.details = errors;
+  throw finalErr;
+}
