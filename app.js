@@ -870,7 +870,10 @@ function startDictation() {
 
 async function startMediaRecorderDictation() {
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    // Reuse the already-approved mic stream so iOS does not prompt every time
+    const stream = (micStream && micStream.getTracks().some((t) => t.readyState === 'live'))
+      ? micStream
+      : await navigator.mediaDevices.getUserMedia({ audio: true });
     micStream = stream;
     recordedChunks = [];
     const chosenMime = pickAudioMimeType();
@@ -1055,10 +1058,8 @@ function stopMicLevelMeter() {
     cancelAnimationFrame(levelRaf);
     levelRaf = null;
   }
-  if (micStream) {
-    micStream.getTracks().forEach((t) => t.stop());
-    micStream = null;
-  }
+  // Keep micStream alive for the session: stopping tracks makes iOS ask
+  // for microphone permission again on the next dictation.
   if (audioCtx) {
     audioCtx.close().catch(() => {});
     audioCtx = null;
