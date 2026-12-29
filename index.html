@@ -326,7 +326,7 @@
       <header class="sheet-header">
         <div>
           <h2 id="settingsTitle">Settings</h2>
-          <p class="sheet-subtitle">Saved locally on this device only · v7</p>
+          <p class="sheet-subtitle">Saved locally on this device only · v8</p>
         </div>
         <button type="button" class="icon-btn" id="closeSettingsBtn" aria-label="Close settings">
           <svg class="ui-icon" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg>
@@ -428,6 +428,18 @@
               <button type="button" class="stepper-btn" id="historyIncBtn" aria-label="Increase history count">+</button>
             </div>
             <small class="field-hint">Max recent session entries (1–50).</small>
+          </div>
+        </div>
+        <!-- Quick Transfer (Private Setup Link — stays in browser only) -->
+        <div class="settings-section">
+          <div class="section-header-row">
+            <div>
+              <h3 class="section-title">Quick Setup Link</h3>
+              <p class="section-desc">Copy a private link to pre-load your saved API keys &amp; settings on another browser or phone. Never sent to any server — keep it private.</p>
+            </div>
+          </div>
+          <div class="form-actions" style="justify-content:flex-start;">
+            <button type="button" class="btn-secondary" id="copySetupLinkBtn">Copy setup link</button>
           </div>
         </div>
       </div>

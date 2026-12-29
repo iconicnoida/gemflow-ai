@@ -271,6 +271,7 @@ const el = {
   historyCountInput: document.getElementById('historyCountInput'),
   historyDecBtn: document.getElementById('historyDecBtn'),
   historyIncBtn: document.getElementById('historyIncBtn'),
+  copySetupLinkBtn: document.getElementById('copySetupLinkBtn'),
 
   historySheet: document.getElementById('historySheet'),
   historySubtitle: document.getElementById('historySubtitle'),
@@ -284,6 +285,8 @@ const el = {
 // ==========================================================================
 
 function init() {
+  const importedNotice = importSettingsFromHash();
+
   applyTheme('salon-light');
   setMode('chat');
   setMood('clean');
@@ -299,6 +302,108 @@ function init() {
   updateHistoryUI();
   bindEvents();
   registerServiceWorker();
+
+  if (importedNotice) {
+    showToast(importedNotice, 4500);
+  }
+}
+
+/**
+ * Safely pre-load a Gemini API key or full settings snapshot from a private URL
+ * hash fragment (#key=Name:AIza... or #setup=<base64url>). Hash fragments are
+ * never sent to servers, and the hash is wiped immediately after import.
+ */
+function importSettingsFromHash() {
+  const rawHash = window.location.hash || '';
+  if (!rawHash || rawHash.length < 5) return '';
+
+  const clearHash = () => {
+    try {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    } catch {
+      // ignore if history API restricted
+    }
+  };
+
+  if (rawHash.startsWith('#key=')) {
+    const decoded = decodeURIComponent(rawHash.slice(5)).trim();
+    clearHash();
+    if (!decoded) return '';
+
+    const colonIdx = decoded.indexOf(':');
+    const name = colonIdx > 0 && colonIdx <= 40 ? decoded.slice(0, colonIdx).trim() : 'Primary';
+    const key = colonIdx > 0 && colonIdx <= 40 ? decoded.slice(colonIdx + 1).trim() : decoded;
+    if (!key) return '';
+
+    const existing = settings.apiKeys.find((k) => k.key === key);
+    if (existing) {
+      settings.activeKeyId = existing.id;
+      saveSettings();
+      return `Activated saved key "${existing.name}"`;
+    }
+    if (settings.apiKeys.length >= MAX_API_KEYS) {
+      return 'Already at maximum 4 API keys';
+    }
+    const entry = { id: makeId(), name: name || 'Primary', key };
+    settings.apiKeys.push(entry);
+    settings.activeKeyId = entry.id;
+    saveSettings();
+    return `Pre-loaded API key "${entry.name}"`;
+  }
+
+  if (rawHash.startsWith('#setup=')) {
+    const encoded = rawHash.slice(7).trim();
+    clearHash();
+    if (!encoded) return '';
+    try {
+      const b64 = encoded.replace(/-/g, '+').replace(/_/g, '/');
+      const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+      const bin = atob(padded);
+      const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+      const jsonStr = new TextDecoder().decode(bytes);
+      const data = JSON.parse(jsonStr);
+
+      let addedKeys = 0;
+      if (Array.isArray(data.apiKeys)) {
+        for (const k of data.apiKeys.slice(0, MAX_API_KEYS)) {
+          if (!k || typeof k.key !== 'string' || !k.key.trim()) continue;
+          const cleanKey = k.key.trim();
+          const cleanName = typeof k.name === 'string' && k.name.trim() ? k.name.trim().slice(0, 40) : 'Key';
+          const dup = settings.apiKeys.find((e) => e.key === cleanKey);
+          if (!dup && settings.apiKeys.length < MAX_API_KEYS) {
+            const entry = { id: makeId(), name: cleanName, key: cleanKey };
+            settings.apiKeys.push(entry);
+            if (!settings.activeKeyId) settings.activeKeyId = entry.id;
+            addedKeys++;
+          }
+        }
+      }
+      if (Array.isArray(data.dictionary)) {
+        settings.dictionary = data.dictionary
+          .filter((d) => d && typeof d.term === 'string' && d.term.trim())
+          .map((d) => ({ id: makeId(), term: d.term.trim(), replacement: typeof d.replacement === 'string' ? d.replacement.trim() : '' }));
+      }
+      if (Array.isArray(data.snippets)) {
+        settings.snippets = data.snippets
+          .filter((s) => s && typeof s.trigger === 'string' && typeof s.content === 'string' && s.trigger.trim() && s.content.trim())
+          .map((s) => ({ id: makeId(), trigger: s.trigger.trim(), content: s.content.trim() }));
+      }
+      if (typeof data.whatsappNumber === 'string') {
+        settings.whatsappNumber = data.whatsappNumber.trim();
+      }
+      if (data.historyCount !== undefined) {
+        settings.historyCount = clampHistoryCount(data.historyCount);
+      }
+      saveSettings();
+      return addedKeys > 0
+        ? `Imported ${addedKeys} API ${addedKeys === 1 ? 'key' : 'keys'} & settings`
+        : 'Imported saved settings';
+    } catch {
+      return 'Invalid setup link';
+    }
+  }
+
+  return '';
 }
 
 function registerServiceWorker() {
@@ -1583,6 +1688,33 @@ function bindEvents() {
   el.historyCountInput.addEventListener('change', () => applyHistoryCount(el.historyCountInput.value));
   el.historyDecBtn.addEventListener('click', () => applyHistoryCount(settings.historyCount - 1));
   el.historyIncBtn.addEventListener('click', () => applyHistoryCount(settings.historyCount + 1));
+
+  // Settings: Copy private #setup= link (never sent to servers; stays in browser fragment)
+  el.copySetupLinkBtn.addEventListener('click', async () => {
+    try {
+      const payload = {
+        apiKeys: settings.apiKeys.map((k) => ({ name: k.name, key: k.key })),
+        dictionary: settings.dictionary.map((d) => ({ term: d.term, replacement: d.replacement })),
+        snippets: settings.snippets.map((s) => ({ trigger: s.trigger, content: s.content })),
+        whatsappNumber: settings.whatsappNumber,
+        historyCount: clampHistoryCount(settings.historyCount)
+      };
+      const bytes = new TextEncoder().encode(JSON.stringify(payload));
+      let bin = '';
+      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      const encoded = btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      const url = `${window.location.origin}${window.location.pathname}#setup=${encoded}`;
+
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url);
+        showToast('Private setup link copied — do not share publicly', 4200);
+      } else {
+        window.prompt('Copy this private setup link:', url);
+      }
+    } catch {
+      showToast('Could not generate setup link');
+    }
+  });
 }
 
 init();
