@@ -1833,3 +1833,24 @@ input:focus,
 .history-restore-btn:hover {
   background: var(--accent-soft);
 }
+
+
+/* Prominent Copy / Clear actions */
+.copy-btn, .clear-btn {
+  width: auto;
+  height: 36px;
+  padding: 0 12px;
+  gap: 5px;
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+.copy-btn {
+  background: var(--accent-grad);
+  color: var(--accent-text);
+  border-color: transparent;
+}
+.clear-btn {
+  background: var(--danger-soft);
+  color: var(--danger);
+  border: 1.5px solid var(--danger);
+}

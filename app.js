@@ -1070,13 +1070,14 @@ function stopMicLevelMeter() {
 // Core Bottom Bar Actions: Original | Prompt | Solve | Apply
 // ==========================================================================
 
-function handleOriginal() {
+async function handleOriginal() {
   if (!state.rawTranscript) return;
   el.transcriptInput.value = state.rawTranscript;
   state.hasRewritten = false;
   updateTallySummary();
   updateOriginalButton();
-  showToast('Original unedited speech restored');
+  const copiedOriginal = await autoCopyText(state.rawTranscript);
+  showToast(copiedOriginal ? 'Original restored · Copied' : 'Original unedited speech restored');
 }
 
 async function handleAction(action) {
@@ -1166,9 +1167,11 @@ async function handleAction(action) {
       showToast(`Used "${result.usedKeyName}" (fallback from "${result.fallbackFrom}")`, 3800);
     } else if (action === 'apply' && state.mode === 'tally') {
       const parsed = parseTallyLines(finalOutput);
-      showToast(parsed.hasItems ? `Tally updated · Total = ${parsed.formattedTotal}` : 'Applied');
+      const copiedTally = await autoCopyText(finalOutput);
+      showToast((parsed.hasItems ? `Tally updated · Total = ${parsed.formattedTotal}` : 'Applied') + (copiedTally ? ' · Copied' : ''));
     } else {
-      showToast(`${actionBadge} applied`);
+      const copied = await autoCopyText(finalOutput);
+      showToast(copied ? `${actionBadge} applied · Copied` : `${actionBadge} applied`);
     }
   } catch (err) {
     if (err.code === 'NO_API_KEYS') {
@@ -1184,6 +1187,15 @@ async function handleAction(action) {
 // ==========================================================================
 // Copy, Clear, WhatsApp Send
 // ==========================================================================
+
+async function autoCopyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 async function handleCopy() {
   const text = el.transcriptInput.value.trim();
