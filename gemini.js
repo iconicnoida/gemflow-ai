@@ -478,6 +478,16 @@ export async function runGeminiTransform({
   });
 }
 
+function normalizeAudioMime(rawMime) {
+  const base = String(rawMime || '').split(';')[0].trim().toLowerCase();
+  if (!base) return 'audio/mp4';
+  if (base === 'audio/x-m4a' || base === 'audio/m4a' || base === 'audio/mp4a-latm') return 'audio/mp4';
+  if (base === 'audio/x-wav' || base === 'audio/wave') return 'audio/wav';
+  if (base === 'audio/x-aac') return 'audio/aac';
+  if (base === 'audio/mp3') return 'audio/mpeg';
+  return base;
+}
+
 /**
  * Transcribe recorded audio verbatim using Gemini multimodal input.
  * Used seamlessly in iOS standalone PWAs and browsers where Web Speech API is blocked.
@@ -490,7 +500,7 @@ export async function transcribeAudioWithGemini({
   activeKeyId = null,
   dictionary = []
 }) {
-  const cleanMime = String(mimeType || 'audio/mp4').split(';')[0].trim() || 'audio/mp4';
+  const cleanMime = normalizeAudioMime(mimeType);
   const dictTerms = (dictionary || []).filter((d) => d.term && d.term.trim());
   const dictHint = dictTerms.length > 0
     ? ` Pay attention to these exact spellings/names: ${dictTerms.map((d) => d.replacement || d.term).join(', ')}.`
@@ -517,5 +527,19 @@ export async function transcribeAudioWithGemini({
     apiKeys,
     activeKeyId,
     timeoutMs: 45000
+  });
+}
+
+/**
+ * Lightweight live health check for the active Gemini API key.
+ */
+export async function testGeminiApiKey({ apiKeys = [], activeKeyId = null }) {
+  return executeGeminiRequest({
+    body: {
+      contents: [{ role: 'user', parts: [{ text: 'Reply with exactly: OK' }] }]
+    },
+    apiKeys,
+    activeKeyId,
+    timeoutMs: 15000
   });
 }

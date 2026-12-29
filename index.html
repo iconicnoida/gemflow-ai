@@ -326,7 +326,7 @@
       <header class="sheet-header">
         <div>
           <h2 id="settingsTitle">Settings</h2>
-          <p class="sheet-subtitle">Saved locally on this device only</p>
+          <p class="sheet-subtitle">Saved locally on this device only · v7</p>
         </div>
         <button type="button" class="icon-btn" id="closeSettingsBtn" aria-label="Close settings">
           <svg class="ui-icon" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg>
@@ -341,7 +341,10 @@
               <h3 class="section-title">Gemini API Keys</h3>
               <p class="section-desc">Select the active key. Auto-falls back to the next key on error or rate limit.</p>
             </div>
-            <span class="count-pill" id="apiKeyCount">0 / 4</span>
+            <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+              <button type="button" class="text-link-btn" id="testApiKeyBtn" title="Test active key">Test</button>
+              <span class="count-pill" id="apiKeyCount">0 / 4</span>
+            </div>
           </div>
 
           <div class="saved-keys-list" id="savedKeysList" role="radiogroup" aria-label="Saved Gemini API keys"></div>

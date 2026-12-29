@@ -1,4 +1,4 @@
-const CACHE_NAME = 'gemflow-ai-shell-v6';
+const CACHE_NAME = 'gemflow-ai-shell-v7';
 const APP_SHELL = [
   './',
   './index.html',
@@ -36,18 +36,17 @@ self.addEventListener('fetch', (event) => {
   // Never cache external API requests (Gemini, WhatsApp, fonts)
   if (url.origin !== self.location.origin) return;
 
+  // Network-first so iPhone Home Screen PWAs always receive fresh fixes immediately,
+  // falling back to the cached shell only when offline.
   event.respondWith(
-    caches.match(request).then((cached) => {
-      const fetchPromise = fetch(request)
-        .then((response) => {
-          if (response && response.status === 200) {
-            const copy = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
-          }
-          return response;
-        })
-        .catch(() => cached);
-      return cached || fetchPromise;
-    })
+    fetch(request)
+      .then((response) => {
+        if (response && response.status === 200) {
+          const copy = response.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+        }
+        return response;
+      })
+      .catch(() => caches.match(request))
   );
 });
