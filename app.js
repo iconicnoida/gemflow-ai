@@ -606,7 +606,9 @@ function startDictation() {
       el.orbStopIcon.classList.remove('hidden');
       el.orbLabel.textContent = 'Listening… tap to stop';
       updateStatusIndicator();
-      startMicLevelMeter();
+      if (!/iPhone|iPad|iPod/i.test(navigator.userAgent)) {
+        startMicLevelMeter();
+      }
     };
 
     recognition.onresult = (event) => {
@@ -648,8 +650,25 @@ function startDictation() {
     };
 
     recognition.onerror = (event) => {
-      if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
-        showToast('Microphone permission denied. Please allow mic access in browser settings.', 4000);
+      const isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent);
+      const isIOSChrome = /CriOS/i.test(navigator.userAgent);
+      if (event.error === 'service-not-allowed') {
+        showToast(
+          isIOSChrome
+            ? 'iOS blocks orb mic in Chrome. Tap the text box and use the keyboard mic key, or open in Safari.'
+            : isIOS
+              ? 'Enable Dictation in iPhone Settings → General → Keyboard, and allow Microphone for Safari.'
+              : 'Speech service blocked. Check browser mic & dictation settings.',
+          5500
+        );
+        el.transcriptInput.focus();
+      } else if (event.error === 'not-allowed') {
+        showToast(
+          isIOS
+            ? 'Allow Microphone in iPhone Settings → Apps → Safari/Chrome, or use the keyboard mic key.'
+            : 'Microphone permission denied. Please allow mic access in browser settings.',
+          5000
+        );
       } else if (event.error !== 'no-speech' && event.error !== 'aborted') {
         showToast(`Voice error: ${event.error}`);
       }
