@@ -367,9 +367,10 @@ button {
 
 .mode-scroll {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
   align-items: center;
   gap: 7px;
-  overflow-x: auto;
   padding: 2px 16px;
   scrollbar-width: none;
   -webkit-overflow-scrolling: touch;
@@ -456,6 +457,7 @@ button {
 /* Card Top Toolbar */
 .card-toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -498,6 +500,7 @@ button {
 }
 
 .card-status-text {
+  flex-shrink: 0;
   font-size: 0.74rem;
   font-weight: 600;
   color: var(--text-secondary);
@@ -939,9 +942,10 @@ button {
 
 .mood-scroll {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
   align-items: center;
   gap: 7px;
-  overflow-x: auto;
   padding: 2px 16px;
   scrollbar-width: none;
   -webkit-overflow-scrolling: touch;
