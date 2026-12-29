@@ -338,35 +338,16 @@ async function discoverGeminiModels(keyValue) {
 }
 
 /**
- * Call Gemini REST API with automatic fallback across saved API keys.
+ * Shared executor with active-key priority, automatic multi-key fallback,
+ * Gemini 3.x thought stripping, and dynamic ListModels auto-discovery.
  */
-export async function runGeminiTransform({
-  text,
-  action = 'apply',
-  mode = 'chat',
-  mood = 'clean',
-  language = 'English',
-  apiKeys = [],
-  activeKeyId = null,
-  dictionary = [],
-  snippets = []
-}) {
+async function executeGeminiRequest({ body, apiKeys = [], activeKeyId = null, timeoutMs = 30000 }) {
   const orderedKeys = getOrderedApiKeys(apiKeys, activeKeyId);
   if (orderedKeys.length === 0) {
     const err = new Error('NO_API_KEYS');
     err.code = 'NO_API_KEYS';
     throw err;
   }
-
-  const preparedText = applyDictionaryReplacements(text, dictionary);
-  const systemInstruction = buildSystemInstruction({
-    action,
-    mode,
-    mood,
-    language,
-    dictionary,
-    snippets
-  });
 
   const errors = [];
   const primaryKeyName = orderedKeys[0].name;
@@ -382,17 +363,14 @@ export async function runGeminiTransform({
     for (let mIdx = 0; mIdx < modelQueue.length; mIdx++) {
       const model = modelQueue[mIdx];
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 30000);
+      const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
       try {
         const res = await fetch(`${GEMINI_ENDPOINT_BASE}/${model}:generateContent?key=${encodeURIComponent(keyValue)}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           signal: controller.signal,
-          body: JSON.stringify({
-            systemInstruction: { parts: [{ text: systemInstruction }] },
-            contents: [{ role: 'user', parts: [{ text: preparedText }] }]
-          })
+          body: JSON.stringify(body)
         });
 
         clearTimeout(timeoutId);
@@ -433,7 +411,6 @@ export async function runGeminiTransform({
 
         if (isModelUnavailable) {
           errors.push(`${entry.name} (${model}): ${apiMsg}`);
-          // If we're at the end of hardcoded models and haven't queried ListModels yet, discover live models for this key
           if (mIdx === modelQueue.length - 1 && !triedDiscovery) {
             triedDiscovery = true;
             const liveModels = await discoverGeminiModels(keyValue);
@@ -444,13 +421,11 @@ export async function runGeminiTransform({
           continue;
         }
 
-        // If the key is rate-limited, unauthorized, or quota exhausted -> jump directly to next key
         if ([400, 401, 403, 429].includes(res.status)) {
           errors.push(`${entry.name}: ${apiMsg}`);
           break;
         }
 
-        // Server error 5xx -> try next key
         errors.push(`${entry.name}: ${apiMsg}`);
         break;
       } catch (fetchErr) {
@@ -466,4 +441,81 @@ export async function runGeminiTransform({
   finalErr.code = 'ALL_KEYS_FAILED';
   finalErr.details = errors;
   throw finalErr;
+}
+
+/**
+ * Call Gemini REST API to rewrite/prompt/solve dictated text.
+ */
+export async function runGeminiTransform({
+  text,
+  action = 'apply',
+  mode = 'chat',
+  mood = 'clean',
+  language = 'English',
+  apiKeys = [],
+  activeKeyId = null,
+  dictionary = [],
+  snippets = []
+}) {
+  const preparedText = applyDictionaryReplacements(text, dictionary);
+  const systemInstruction = buildSystemInstruction({
+    action,
+    mode,
+    mood,
+    language,
+    dictionary,
+    snippets
+  });
+
+  return executeGeminiRequest({
+    body: {
+      systemInstruction: { parts: [{ text: systemInstruction }] },
+      contents: [{ role: 'user', parts: [{ text: preparedText }] }]
+    },
+    apiKeys,
+    activeKeyId,
+    timeoutMs: 30000
+  });
+}
+
+/**
+ * Transcribe recorded audio verbatim using Gemini multimodal input.
+ * Used seamlessly in iOS standalone PWAs and browsers where Web Speech API is blocked.
+ */
+export async function transcribeAudioWithGemini({
+  base64Data,
+  mimeType = 'audio/mp4',
+  language = 'English',
+  apiKeys = [],
+  activeKeyId = null,
+  dictionary = []
+}) {
+  const cleanMime = String(mimeType || 'audio/mp4').split(';')[0].trim() || 'audio/mp4';
+  const dictTerms = (dictionary || []).filter((d) => d.term && d.term.trim());
+  const dictHint = dictTerms.length > 0
+    ? ` Pay attention to these exact spellings/names: ${dictTerms.map((d) => d.replacement || d.term).join(', ')}.`
+    : '';
+
+  const prompt = [
+    'Transcribe this voice recording verbatim.',
+    'Keep the speaker’s exact words, names, numbers, dates, prices, filler words, and self-corrections (do NOT rewrite or summarize — return raw transcription only).',
+    `Primary language hint: ${language || 'English'} (if the speaker switches or mixes languages such as Hinglish, transcribe accurately as spoken in Roman script or the spoken language).`,
+    'If the recording is silent or contains no discernible speech, respond with exactly: [SILENCE]',
+    'Return ONLY the transcript text with no quotes or explanation.'
+  ].join(' ') + dictHint;
+
+  return executeGeminiRequest({
+    body: {
+      contents: [{
+        role: 'user',
+        parts: [
+          { text: prompt },
+          { inlineData: { mimeType: cleanMime, data: base64Data } }
+        ]
+      }]
+    },
+    apiKeys,
+    activeKeyId,
+    timeoutMs: 45000
+  });
 }

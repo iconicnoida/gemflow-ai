@@ -172,6 +172,11 @@ const state = {
 
 // Voice recognition & audio level refs
 let recognition = null;
+let mediaRecorder = null;
+let recordedChunks = [];
+let recordStartedAt = 0;
+let recordTimerId = null;
+let isRecordingViaMedia = false;
 let audioCtx = null;
 let analyser = null;
 let micStream = null;
@@ -577,21 +582,97 @@ function getSpeechLangCode() {
   return found ? found.bcp47 : 'en-IN';
 }
 
+function isIOSDevice() {
+  return /iPhone|iPad|iPod/i.test(navigator.userAgent);
+}
+
+function isStandalonePWA() {
+  return window.matchMedia?.('(display-mode: standalone)').matches || window.navigator.standalone === true;
+}
+
+function canUseMediaRecorder() {
+  return Boolean(navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== 'undefined');
+}
+
+function pickAudioMimeType() {
+  if (typeof MediaRecorder === 'undefined' || !MediaRecorder.isTypeSupported) {
+    return isIOSDevice() ? 'audio/mp4' : 'audio/webm';
+  }
+  const preferred = isIOSDevice()
+    ? ['audio/mp4', 'audio/aac', 'audio/webm']
+    : ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'];
+  return preferred.find((m) => MediaRecorder.isTypeSupported(m)) || '';
+}
+
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const result = String(reader.result || '');
+      const idx = result.indexOf(',');
+      resolve(idx >= 0 ? result.slice(idx + 1) : result);
+    };
+    reader.onerror = () => reject(new Error('Could not read audio recording.'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function appendTranscribedText(chunk) {
+  const cleanedChunk = (chunk || '').trim();
+  if (!cleanedChunk) return;
+  const existing = el.transcriptInput.value.trim();
+  el.transcriptInput.value = existing ? `${existing} ${cleanedChunk}` : cleanedChunk;
+  // Always retain raw unedited speech in state so Original restores it
+  state.rawTranscript = state.rawTranscript.trim()
+    ? `${state.rawTranscript.trim()} ${cleanedChunk}`
+    : cleanedChunk;
+  el.transcriptInput.scrollTop = el.transcriptInput.scrollHeight;
+  updateTallySummary();
+  updateOriginalButton();
+}
+
+function formatDuration(ms) {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const m = Math.floor(totalSec / 60);
+  const s = String(totalSec % 60).padStart(2, '0');
+  return `${m}:${s}`;
+}
+
+function promptAddKeyForVoice(contextMsg) {
+  showToast(contextMsg, 5500, 'Add API Key', () => openSettings(true));
+  el.transcriptInput.focus();
+}
+
 function startDictation() {
   const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+  // On iOS Add-to-Home-Screen standalone apps, Apple blocks SpeechRecognition (service-not-allowed)
+  // with NO toggle in iPhone Settings. Use MediaRecorder + Gemini audio transcription directly!
+  if (isIOSDevice() && isStandalonePWA() && canUseMediaRecorder()) {
+    if (settings.apiKeys.length === 0) {
+      promptAddKeyForVoice('Add your Gemini API key in Settings for Home Screen Voice Orb dictation (or use keyboard mic key).');
+      return;
+    }
+    startMediaRecorderDictation();
+    return;
+  }
+
   if (!SpeechRecognition) {
-    const isIOSChrome = /CriOS/i.test(navigator.userAgent);
-    showToast(
-      isIOSChrome
-        ? 'Tap the keyboard mic key to dictate in iPhone Chrome (or open in Safari for orb mic).'
-        : 'Speech recognition is unavailable here. Type or use your keyboard mic key.',
-      4800
-    );
+    if (canUseMediaRecorder() && settings.apiKeys.length > 0) {
+      startMediaRecorderDictation();
+      return;
+    }
+    if (canUseMediaRecorder() && settings.apiKeys.length === 0) {
+      promptAddKeyForVoice('Add a Gemini API key for Voice Orb dictation, or use your keyboard mic key.');
+      return;
+    }
+    showToast('Speech recognition is unavailable here. Type or use your keyboard mic key.', 4800);
     el.transcriptInput.focus();
     return;
   }
 
   try {
+    isRecordingViaMedia = false;
     recognition = new SpeechRecognition();
     recognition.continuous = true;
     recognition.interimResults = true;
@@ -606,7 +687,7 @@ function startDictation() {
       el.orbStopIcon.classList.remove('hidden');
       el.orbLabel.textContent = 'Listening… tap to stop';
       updateStatusIndicator();
-      if (!/iPhone|iPad|iPod/i.test(navigator.userAgent)) {
+      if (!isIOSDevice()) {
         startMicLevelMeter();
       }
     };
@@ -626,19 +707,7 @@ function startDictation() {
       }
 
       if (finalChunk.trim()) {
-        const cleanedChunk = finalChunk.trim();
-        const existing = el.transcriptInput.value.trim();
-        const nextText = existing ? `${existing} ${cleanedChunk}` : cleanedChunk;
-        el.transcriptInput.value = nextText;
-
-        // Always retain unedited raw speech in state
-        state.rawTranscript = state.rawTranscript.trim()
-          ? `${state.rawTranscript.trim()} ${cleanedChunk}`
-          : cleanedChunk;
-
-        el.transcriptInput.scrollTop = el.transcriptInput.scrollHeight;
-        updateTallySummary();
-        updateOriginalButton();
+        appendTranscribedText(finalChunk);
       }
 
       if (interim.trim()) {
@@ -650,21 +719,20 @@ function startDictation() {
     };
 
     recognition.onerror = (event) => {
-      const isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent);
-      const isIOSChrome = /CriOS/i.test(navigator.userAgent);
       if (event.error === 'service-not-allowed') {
-        showToast(
-          isIOSChrome
-            ? 'iOS blocks orb mic in Chrome. Tap the text box and use the keyboard mic key, or open in Safari.'
-            : isIOS
-              ? 'Enable Dictation in iPhone Settings → General → Keyboard, and allow Microphone for Safari.'
-              : 'Speech service blocked. Check browser mic & dictation settings.',
-          5500
-        );
-        el.transcriptInput.focus();
+        cleanupListeningUI();
+        if (canUseMediaRecorder() && settings.apiKeys.length > 0) {
+          startMediaRecorderDictation();
+          return;
+        }
+        if (isIOSDevice()) {
+          promptAddKeyForVoice('Add your Gemini API key in Settings for Voice Orb dictation (or use keyboard mic key).');
+        } else {
+          showToast('Speech service blocked. Check browser mic & dictation settings.', 5000);
+        }
       } else if (event.error === 'not-allowed') {
         showToast(
-          isIOS
+          isIOSDevice()
             ? 'Allow Microphone in iPhone Settings → Apps → Safari/Chrome, or use the keyboard mic key.'
             : 'Microphone permission denied. Please allow mic access in browser settings.',
           5000
@@ -675,17 +743,121 @@ function startDictation() {
     };
 
     recognition.onend = () => {
-      cleanupListeningUI();
+      if (!isRecordingViaMedia) {
+        cleanupListeningUI();
+      }
     };
 
     recognition.start();
   } catch {
     cleanupListeningUI();
-    showToast('Could not start microphone dictation.');
+    if (canUseMediaRecorder() && settings.apiKeys.length > 0) {
+      startMediaRecorderDictation();
+    } else {
+      showToast('Could not start microphone dictation.');
+    }
+  }
+}
+
+async function startMediaRecorderDictation() {
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    micStream = stream;
+    recordedChunks = [];
+    const chosenMime = pickAudioMimeType();
+    mediaRecorder = chosenMime ? new MediaRecorder(stream, { mimeType: chosenMime }) : new MediaRecorder(stream);
+    isRecordingViaMedia = true;
+    recordStartedAt = Date.now();
+
+    mediaRecorder.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) {
+        recordedChunks.push(ev.data);
+      }
+    };
+
+    mediaRecorder.onstop = async () => {
+      const elapsed = Date.now() - recordStartedAt;
+      const mimeType = mediaRecorder?.mimeType || chosenMime || 'audio/mp4';
+      const chunks = recordedChunks;
+      recordedChunks = [];
+      isRecordingViaMedia = false;
+      mediaRecorder = null;
+      cleanupListeningUI();
+
+      if (elapsed < 450 || chunks.length === 0) {
+        showToast('Hold or speak longer, then tap to stop.');
+        return;
+      }
+
+      const blob = new Blob(chunks, { type: mimeType });
+      if (blob.size < 256) {
+        showToast('No audio captured. Please try again.');
+        return;
+      }
+
+      setProcessing(true, 'Transcribing…');
+      try {
+        const base64Data = await blobToBase64(blob);
+        const result = await transcribeAudioWithGemini({
+          base64Data,
+          mimeType,
+          language: state.language,
+          apiKeys: settings.apiKeys,
+          activeKeyId: settings.activeKeyId,
+          dictionary: settings.dictionary
+        });
+
+        const transcript = (result.text || '').trim();
+        if (!transcript || /^\[SILENCE\]$/i.test(transcript)) {
+          showToast('No speech detected. Try speaking closer to the mic.');
+        } else {
+          appendTranscribedText(transcript);
+          showToast(result.fellBack ? `Transcribed via "${result.usedKeyName}" (fallback)` : 'Voice transcribed');
+        }
+      } catch (err) {
+        showToast(`Voice transcription error: ${err.message}`, 4800, 'Check Keys', () => openSettings(false));
+      } finally {
+        setProcessing(false);
+      }
+    };
+
+    mediaRecorder.start(250);
+    state.isListening = true;
+    el.voiceOrb.classList.add('listening');
+    el.voiceOrb.setAttribute('aria-pressed', 'true');
+    el.voiceOrb.setAttribute('aria-label', 'Stop voice recording');
+    el.orbMicIcon.classList.add('hidden');
+    el.orbStopIcon.classList.remove('hidden');
+    el.orbLabel.textContent = 'Listening… 0:00 · tap to stop';
+    el.interimText.textContent = 'Recording voice… tap orb when done';
+    el.interimBar.classList.remove('hidden');
+    updateStatusIndicator();
+    startMicLevelMeter(stream);
+
+    if (recordTimerId) clearInterval(recordTimerId);
+    recordTimerId = setInterval(() => {
+      if (!state.isListening || !isRecordingViaMedia) return;
+      el.orbLabel.textContent = `Listening… ${formatDuration(Date.now() - recordStartedAt)} · tap to stop`;
+    }, 500);
+  } catch (err) {
+    cleanupListeningUI();
+    if (err && (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError')) {
+      showToast('Microphone permission denied. Allow Microphone for this app/browser in iPhone Settings.', 5000);
+    } else {
+      showToast('Could not access microphone. Try your iPhone keyboard mic key.', 4500);
+    }
   }
 }
 
 function stopDictation() {
+  if (isRecordingViaMedia && mediaRecorder && mediaRecorder.state !== 'inactive') {
+    try {
+      mediaRecorder.stop();
+    } catch {
+      cleanupListeningUI();
+    }
+    return;
+  }
   if (recognition) {
     try {
       recognition.stop();
@@ -697,6 +869,10 @@ function stopDictation() {
 }
 
 function cleanupListeningUI() {
+  if (recordTimerId) {
+    clearInterval(recordTimerId);
+    recordTimerId = null;
+  }
   state.isListening = false;
   el.voiceOrb.classList.remove('listening');
   el.voiceOrb.setAttribute('aria-pressed', 'false');
@@ -714,12 +890,13 @@ function cleanupListeningUI() {
   updateStatusIndicator();
 }
 
-async function startMicLevelMeter() {
-  if (!navigator.mediaDevices?.getUserMedia) return;
+async function startMicLevelMeter(existingStream = null) {
+  if (!existingStream && !navigator.mediaDevices?.getUserMedia) return;
   try {
-    micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const stream = existingStream || await navigator.mediaDevices.getUserMedia({ audio: true });
+    micStream = stream;
     audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-    const source = audioCtx.createMediaStreamSource(micStream);
+    const source = audioCtx.createMediaStreamSource(stream);
     analyser = audioCtx.createAnalyser();
     analyser.fftSize = 128;
     source.connect(analyser);
