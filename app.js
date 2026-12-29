@@ -1516,9 +1516,14 @@ function bindEvents() {
     btn.addEventListener('click', () => setMode(btn.dataset.mode));
   });
 
-  // Mood Tone pills
+  // Mood Tone pills — clicking a mood applies it immediately (no Apply tap needed)
   el.moodStrip.querySelectorAll('.mood-pill').forEach((btn) => {
-    btn.addEventListener('click', () => setMood(btn.dataset.mood));
+    btn.addEventListener('click', () => {
+      setMood(btn.dataset.mood);
+      if (el.transcriptInput.value.trim() && !state.isProcessing) {
+        handleAction('apply');
+      }
+    });
   });
 
   // Card toolbar
