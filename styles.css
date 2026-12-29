@@ -521,6 +521,8 @@ button {
 
 .card-actions {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
   gap: 5px;
   flex-shrink: 0;
@@ -1836,7 +1838,9 @@ input:focus,
 
 
 /* Prominent Copy / Clear actions */
-.copy-btn, .clear-btn {
+.card-icon-btn.copy-btn, .card-icon-btn.clear-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
   width: auto;
   height: 36px;
   padding: 0 12px;
