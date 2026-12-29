@@ -2,8 +2,16 @@
    GemFlow AI — Gemini Engine, Prompt Builder & Deterministic Tally Calculator
    ========================================================================== */
 
-const GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash'];
+// Primary active models (December 2026); falls back to dynamic ListModels discovery on 404/deprecation.
+const GEMINI_MODELS = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.8-flash',
+  'gemini-3.6-flash',
+  'gemini-3.1-flash-lite',
+  'gemini-2.5-flash-lite'
+];
 const GEMINI_ENDPOINT_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
+const discoveredModelsByKey = new Map();
 
 export const MOOD_INSTRUCTIONS = {
   clean: 'Clear, natural, polished, well-punctuated, zero fluff.',
@@ -286,6 +294,50 @@ function buildSystemInstruction({ action, mode, mood, language, dictionary, snip
 }
 
 /**
+ * Dynamically query available generateContent-capable text models for a key
+ * so the app self-heals if Google deprecates older model IDs.
+ */
+async function discoverGeminiModels(keyValue) {
+  if (discoveredModelsByKey.has(keyValue)) {
+    return discoveredModelsByKey.get(keyValue);
+  }
+  try {
+    const controller = new AbortController();
+    const tid = setTimeout(() => controller.abort(), 10000);
+    const res = await fetch(`${GEMINI_ENDPOINT_BASE}?key=${encodeURIComponent(keyValue)}&pageSize=100`, {
+      signal: controller.signal
+    });
+    clearTimeout(tid);
+    if (!res.ok) return [];
+
+    const data = await res.json();
+    const candidates = (data?.models || [])
+      .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
+      .map((m) => String(m.name || '').replace(/^models\//, ''))
+      .filter((name) =>
+        /^gemini-/i.test(name) &&
+        !/(tts|image|live|embed|audio|whisper|aqa|vision|computer-use|robotics|deep-research|veo|imagen|translat)/i.test(name)
+      );
+
+    // Prioritize latest Flash / Flash-Lite text models for fast voice dictation rewriting
+    const scoreModel = (name) => {
+      const verMatch = name.match(/^gemini-(\d+(?:\.\d+)?)/i);
+      const ver = verMatch ? parseFloat(verMatch[1]) : 0;
+      const isFlash = /flash/i.test(name) ? 100 : 0;
+      const isLite = /flash-lite/i.test(name) ? 10 : 0;
+      const isPreview = /preview|exp/i.test(name) ? -25 : 0;
+      return isFlash + isLite + isPreview + ver * 2;
+    };
+
+    const sorted = [...new Set(candidates)].sort((a, b) => scoreModel(b) - scoreModel(a)).slice(0, 5);
+    discoveredModelsByKey.set(keyValue, sorted);
+    return sorted;
+  } catch {
+    return [];
+  }
+}
+
+/**
  * Call Gemini REST API with automatic fallback across saved API keys.
  */
 export async function runGeminiTransform({
@@ -323,9 +375,14 @@ export async function runGeminiTransform({
     const entry = orderedKeys[i];
     const keyValue = entry.key.trim();
 
-    for (const model of GEMINI_MODELS) {
+    const cached = discoveredModelsByKey.get(keyValue) || [];
+    const modelQueue = [...new Set([...cached, ...GEMINI_MODELS])];
+    let triedDiscovery = cached.length > 0;
+
+    for (let mIdx = 0; mIdx < modelQueue.length; mIdx++) {
+      const model = modelQueue[mIdx];
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 22000);
+      const timeoutId = setTimeout(() => controller.abort(), 30000);
 
       try {
         const res = await fetch(`${GEMINI_ENDPOINT_BASE}/${model}:generateContent?key=${encodeURIComponent(keyValue)}`, {
@@ -334,11 +391,7 @@ export async function runGeminiTransform({
           signal: controller.signal,
           body: JSON.stringify({
             systemInstruction: { parts: [{ text: systemInstruction }] },
-            contents: [{ role: 'user', parts: [{ text: preparedText }] }],
-            generationConfig: {
-              temperature: action === 'solve' || mode === 'tally' ? 0.1 : 0.35,
-              topP: 0.9
-            }
+            contents: [{ role: 'user', parts: [{ text: preparedText }] }]
           })
         });
 
@@ -347,7 +400,8 @@ export async function runGeminiTransform({
         if (res.ok) {
           const data = await res.json();
           const output = data?.candidates?.[0]?.content?.parts
-            ?.map((p) => p.text || '')
+            ?.filter((p) => !p.thought && typeof p.text === 'string')
+            .map((p) => p.text)
             .join('')
             .trim();
 
@@ -373,16 +427,27 @@ export async function runGeminiTransform({
           // ignore JSON parse errors
         }
 
-        // If the key is rate-limited, unauthorized, quota exhausted, or bad key -> jump directly to next key
-        if ([400, 401, 403, 429].includes(res.status)) {
-          errors.push(`${entry.name}: ${apiMsg}`);
-          break; // skip alternate model on same key for auth/quota errors
+        const isModelUnavailable =
+          res.status === 404 ||
+          /no longer available|not found|deprecated|not supported for generateContent|model .* unavailable/i.test(apiMsg);
+
+        if (isModelUnavailable) {
+          errors.push(`${entry.name} (${model}): ${apiMsg}`);
+          // If we're at the end of hardcoded models and haven't queried ListModels yet, discover live models for this key
+          if (mIdx === modelQueue.length - 1 && !triedDiscovery) {
+            triedDiscovery = true;
+            const liveModels = await discoverGeminiModels(keyValue);
+            for (const lm of liveModels) {
+              if (!modelQueue.includes(lm)) modelQueue.push(lm);
+            }
+          }
+          continue;
         }
 
-        // If model 404 not found -> try next model on same key
-        if (res.status === 404) {
-          errors.push(`${entry.name} (${model}): ${apiMsg}`);
-          continue;
+        // If the key is rate-limited, unauthorized, or quota exhausted -> jump directly to next key
+        if ([400, 401, 403, 429].includes(res.status)) {
+          errors.push(`${entry.name}: ${apiMsg}`);
+          break;
         }
 
         // Server error 5xx -> try next key
