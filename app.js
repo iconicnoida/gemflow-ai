@@ -218,6 +218,11 @@ const el = {
   tallyDirtyHint: document.getElementById('tallyDirtyHint'),
   tallyTotalDisplay: document.getElementById('tallyTotalDisplay'),
 
+  aiLauncher: document.getElementById('aiLauncher'),
+  launchGeminiBtn: document.getElementById('launchGeminiBtn'),
+  launchClaudeBtn: document.getElementById('launchClaudeBtn'),
+  launchChatgptBtn: document.getElementById('launchChatgptBtn'),
+
   voiceOrb: document.getElementById('voiceOrb'),
   orbMicIcon: document.getElementById('orbMicIcon'),
   orbStopIcon: document.getElementById('orbStopIcon'),
@@ -442,6 +447,7 @@ function setMode(modeId) {
 
   updateModeHint();
   updateTallySummary();
+  el.aiLauncher.classList.toggle('hidden', state.mode !== 'prompt');
 }
 
 function setMood(moodId) {
@@ -1238,6 +1244,75 @@ function handleWhatsAppSend() {
   window.open(url, '_blank', 'noopener,noreferrer');
 }
 
+async function copyTextWithFallback(text) {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall through to hidden textarea execCommand fallback for older mobile WebViews
+    }
+  }
+  const prevActive = document.activeElement;
+  const hidden = document.createElement('textarea');
+  hidden.value = text;
+  hidden.setAttribute('readonly', '');
+  hidden.style.position = 'fixed';
+  hidden.style.top = '-9999px';
+  hidden.style.left = '-9999px';
+  hidden.style.opacity = '0';
+  document.body.appendChild(hidden);
+  try {
+    hidden.focus();
+    hidden.select();
+    hidden.setSelectionRange(0, hidden.value.length);
+    return document.execCommand('copy');
+  } catch {
+    return false;
+  } finally {
+    document.body.removeChild(hidden);
+    if (prevActive && typeof prevActive.focus === 'function') {
+      try {
+        prevActive.focus({ preventScroll: true });
+      } catch {
+        // ignore focus restore failures
+      }
+    }
+  }
+}
+
+async function handleLaunchAI(provider) {
+  const promptText = el.transcriptInput.value.trim();
+  if (!promptText) {
+    showToast('Dictate or type a prompt first.');
+    el.transcriptInput.focus();
+    return;
+  }
+
+  let targetUrl = '';
+  let toastMessage = '';
+  if (provider === 'gemini') {
+    targetUrl = 'https://gemini.google.com/app';
+    toastMessage = 'Copied! Paste into Gemini and hit Go.';
+  } else if (provider === 'claude') {
+    targetUrl = 'https://claude.ai/new';
+    toastMessage = 'Copied! Paste into Claude and hit Go.';
+  } else if (provider === 'chatgpt') {
+    targetUrl = `https://chatgpt.com/?prompt=${encodeURIComponent(promptText.slice(0, 4000))}`;
+    toastMessage = 'Copied! Opening ChatGPT…';
+  } else {
+    return;
+  }
+
+  await copyTextWithFallback(promptText);
+  showToast(toastMessage, 3200);
+
+  // Never clear dictated transcript or Ready to Send text so user can try another AI
+  setTimeout(() => {
+    window.open(targetUrl, '_blank', 'noopener,noreferrer');
+  }, 150);
+}
+
 // ==========================================================================
 // Popovers & Modal Sheets
 // ==========================================================================
@@ -1556,6 +1631,11 @@ function bindEvents() {
   el.copyBtn.addEventListener('click', handleCopy);
   el.clearBtn.addEventListener('click', handleClear);
   el.whatsappBtn.addEventListener('click', handleWhatsAppSend);
+
+  // Prompt Mode AI Launcher buttons
+  el.launchGeminiBtn.addEventListener('click', () => handleLaunchAI('gemini'));
+  el.launchClaudeBtn.addEventListener('click', () => handleLaunchAI('claude'));
+  el.launchChatgptBtn.addEventListener('click', () => handleLaunchAI('chatgpt'));
 
   // Transcript manual editing
   el.transcriptInput.addEventListener('input', () => {

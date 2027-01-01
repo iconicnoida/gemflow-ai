@@ -725,6 +725,95 @@ button {
   white-space: nowrap;
 }
 
+/* Prompt Mode AI Launcher (Gemini | Claude | ChatGPT) */
+.ai-launcher {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  padding-top: 2px;
+  flex-shrink: 0;
+  animation: aiLauncherIn 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes aiLauncherIn {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.ai-launch-btn {
+  min-height: 40px;
+  height: 42px;
+  padding: 0 8px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: -0.005em;
+  color: var(--text);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: transform 0.12s cubic-bezier(0.22, 1, 0.36, 1), background 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.ai-launch-btn:hover {
+  background: var(--surface-hover);
+}
+
+.ai-launch-btn:active {
+  transform: scale(0.95);
+}
+
+.ai-brand-icon {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  display: block;
+  filter: none;
+}
+
+/* Theme-harmonized minimal brand accents (Salon Light default) */
+.ai-gemini .ai-brand-icon { color: #2563EB; }
+.ai-gemini:hover { border-color: rgba(37, 99, 235, 0.32); background: rgba(37, 99, 235, 0.08); }
+
+.ai-claude .ai-brand-icon { color: #C25E3C; }
+.ai-claude:hover { border-color: rgba(194, 94, 60, 0.32); background: rgba(194, 94, 60, 0.09); }
+
+.ai-chatgpt .ai-brand-icon { color: #059669; }
+.ai-chatgpt:hover { border-color: rgba(5, 150, 105, 0.32); background: rgba(5, 150, 105, 0.08); }
+
+/* Dark themes: crisp luminous brand accents matching Obsidian, Bento Glass, and Cyberpunk Neon */
+[data-theme="obsidian-gold"] .ai-gemini .ai-brand-icon { color: #7CB3FF; }
+[data-theme="obsidian-gold"] .ai-claude .ai-brand-icon { color: #E89674; }
+[data-theme="obsidian-gold"] .ai-chatgpt .ai-brand-icon { color: #34D399; }
+[data-theme="obsidian-gold"] .ai-launch-btn:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
+}
+
+[data-theme="electric-bento"] .ai-launch-btn {
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+[data-theme="electric-bento"] .ai-gemini .ai-brand-icon { color: #60A5FA; }
+[data-theme="electric-bento"] .ai-claude .ai-brand-icon { color: #F2A07B; }
+[data-theme="electric-bento"] .ai-chatgpt .ai-brand-icon { color: #34D399; }
+[data-theme="electric-bento"] .ai-gemini:hover { border-color: rgba(96, 165, 250, 0.42); background: rgba(59, 130, 246, 0.16); }
+[data-theme="electric-bento"] .ai-claude:hover { border-color: rgba(242, 160, 123, 0.42); background: rgba(217, 119, 87, 0.16); }
+[data-theme="electric-bento"] .ai-chatgpt:hover { border-color: rgba(52, 211, 153, 0.42); background: rgba(16, 185, 129, 0.16); }
+
+[data-theme="cyberpunk-neon"] .ai-gemini .ai-brand-icon { color: #38F3FF; }
+[data-theme="cyberpunk-neon"] .ai-claude .ai-brand-icon { color: #FF78A5; }
+[data-theme="cyberpunk-neon"] .ai-chatgpt .ai-brand-icon { color: #2EE59D; }
+[data-theme="cyberpunk-neon"] .ai-gemini:hover { border-color: rgba(56, 243, 255, 0.46); background: rgba(0, 229, 255, 0.12); }
+[data-theme="cyberpunk-neon"] .ai-claude:hover { border-color: rgba(255, 120, 165, 0.46); background: rgba(255, 42, 133, 0.13); }
+[data-theme="cyberpunk-neon"] .ai-chatgpt:hover { border-color: rgba(46, 229, 157, 0.46); background: rgba(46, 229, 157, 0.12); }
+
 /* ==========================================================================
    Animated Pulsing Voice Orb
    ========================================================================== */
